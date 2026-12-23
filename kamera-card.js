@@ -1,5 +1,5 @@
 /* kamera-card \u2013 podgl\u0105d kamery + okno na \u017cywo (bez browser_mod)
- * Wersja 1.2.0
+ * Wersja 1.2.1
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -18,7 +18,7 @@
  *
  * Starsze opcje nadal dzia\u0142aj\u0105: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 
 const STATE_PL = {
   closed: 'Zamkni\u0119to', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -439,7 +439,24 @@ class KameraCardEditor extends HTMLElement {
     // przenie\u015b star\u0105 sk\u0142adni\u0119 do nowej
     if (!cfg.covers && cfg.cover) { cfg.covers = [{ entity: cfg.cover }]; delete cfg.cover; }
     this._config = cfg;
+    // nie przebudowuj formularza przy ka\u017cdej literze (traci fokus i chowa klawiatur\u0119) \u2013 tylko podmie\u0144 dane
+    if (this._done && this.shadowRoot) { this._sync(); return; }
     this._render();
+  }
+  _optData() {
+    const c = this._config;
+    return { alert: c.alert !== false, show_status: c.show_status !== false, confirm_open: !!c.confirm_open,
+      refresh: c.refresh || 10, aspect_ratio: c.aspect_ratio || '16/9' };
+  }
+  _sync() {
+    const r = this.shadowRoot;
+    const main = r.querySelector('.main'); if (main) main.data = this._config;
+    const opt = r.querySelector('.opt'); if (opt) opt.data = this._optData();
+    const covers = Array.isArray(this._config.covers) ? this._config.covers : [];
+    const forms = r.querySelectorAll('.list ha-form');
+    // pusty, dopiero dodany wiersz nie trafia do konfiguracji \u2013 nie kasuj go
+    if (forms.length !== covers.length && !(forms.length === covers.length + 1 && this._pending)) { this._renderCovers(); return; }
+    covers.forEach((cv, i) => { const f = forms[i]; if (f) { const o = typeof cv === 'string' ? { entity: cv } : cv; f.data = { ...o, show_status: o.show_status !== false }; } });
   }
   set hass(h) { this._hass = h; this.shadowRoot && this.shadowRoot.querySelectorAll('ha-form').forEach((f) => { f.hass = h; }); if (!this._done) this._render(); }
 
@@ -490,8 +507,7 @@ button svg { width: 22px; height: 22px; fill: currentColor; }
 
     const opt = r.querySelector('.opt');
     opt.hass = this._hass; opt.schema = OPT_SCHEMA;
-    opt.data = { alert: this._config.alert !== false, show_status: this._config.show_status !== false, confirm_open: !!this._config.confirm_open,
-      refresh: this._config.refresh || 10, aspect_ratio: this._config.aspect_ratio || '16/9' };
+    opt.data = this._optData();
     opt.computeLabel = (s) => LABELS[s.name] || s.name;
     opt.computeHelper = (s) => HELPERS[s.name];
     opt.addEventListener('value-changed', (e) => {
@@ -504,35 +520,40 @@ button svg { width: 22px; height: 22px; fill: currentColor; }
 
     this._renderCovers();
     r.querySelector('.add').onclick = () => {
-      const covers = [...coverList(this._config), { entity: '' }];
-      this._config = { ...this._config, covers };
-      this._renderCovers();
+      this._rows = [...this._currentRows(), { entity: '' }];
+      this._pending = true;
+      this._renderCovers(true);
     };
   }
 
-  _renderCovers() {
+  _currentRows() {
+    return Array.isArray(this._config.covers) ? this._config.covers.map((x) => (typeof x === 'string' ? { entity: x } : { ...x })) : [];
+  }
+  _renderCovers(keepRows) {
     const list = this.shadowRoot.querySelector('.list');
-    const covers = Array.isArray(this._config.covers) ? this._config.covers.map((x) => (typeof x === 'string' ? { entity: x } : x)) : [];
+    if (!keepRows) { this._rows = this._currentRows(); this._pending = false; }
+    const rows = this._rows;
     list.innerHTML = '';
-    covers.forEach((cv, i) => {
+    const push = () => {
+      const valid = rows.filter((x) => x.entity);
+      this._pending = valid.length !== rows.length;
+      this._emit(this._clean({ ...this._config, covers: valid }));
+    };
+    rows.forEach((cv, i) => {
       const row = document.createElement('div'); row.className = 'cv';
       const f = document.createElement('ha-form');
       f.hass = this._hass; f.schema = COVER_SCHEMA; f.data = { ...cv, show_status: cv.show_status !== false };
       f.computeLabel = (s) => COVER_LABELS[s.name] || s.name;
       f.addEventListener('value-changed', (e) => {
         e.stopPropagation();
-        const next = covers.slice(); next[i] = { ...e.detail.value }; if (!next[i].name) delete next[i].name; if (next[i].show_status !== false) delete next[i].show_status;
-        covers.splice(0, covers.length, ...next);
-        this._emit(this._clean({ ...this._config, covers: next.filter((x) => x.entity) }));
-        this._config.covers = next;
+        const v = { ...e.detail.value };
+        if (!v.name) delete v.name;
+        if (v.show_status !== false) delete v.show_status;
+        rows[i] = v;
+        push();
       });
       const del = document.createElement('button'); del.className = 'del'; del.title = 'Usu\u0144'; del.innerHTML = svg(ICONS.del);
-      del.onclick = () => {
-        const next = covers.filter((_, k) => k !== i);
-        this._emit(this._clean({ ...this._config, covers: next.filter((x) => x.entity) }));
-        this._config.covers = next;
-        this._renderCovers();
-      };
+      del.onclick = () => { rows.splice(i, 1); push(); this._renderCovers(true); };
       row.append(f, del); list.append(row);
     });
   }

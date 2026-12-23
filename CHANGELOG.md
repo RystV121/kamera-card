@@ -1,5 +1,9 @@
 # Zmiany
 
+### 1.2.1
+- Konfigurator: wpisywanie nazw nie chowa już klawiatury po każdej literze (formularz nie przebudowuje się przy zmianie).
+- Konfigurator: nowo dodana, jeszcze pusta brama nie znika przy edycji innych pól.
+
 ### 1.2.0
 - Własna nazwa każdej bramy na podglądzie i w oknie (`name`), zamiast nazwy z HA typu „Door 1”.
 - Status w tej samej formie co w reszcie HA („Otwarto” / „Zamknięto”).
