@@ -1,5 +1,9 @@
 # Zmiany
 
+### 1.3.2
+- Widok całości: poprawne przeliczanie siatki po obróceniu telefonu (iOS podaje nowe wymiary z opóźnieniem – przeliczanie kilka razy + ResizeObserver).
+- Po obrocie zostaje ta sama strona, bez przeskakiwania.
+
 ### 1.3.1
 - Widok całości: kamery wypełniają cały ekran w pionie i w poziomie (obraz lekko przycięty po bokach). Opcja `fill: false` przywraca pełny kadr z marginesami.
 - Telefon poziomo: pasek z X i kropki stron leżą na obrazie, żeby kamery miały całą wysokość ekranu.

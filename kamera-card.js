@@ -1,5 +1,5 @@
 /* kamera-card \u2013 podgl\u0105d kamery + okno na \u017cywo (bez browser_mod)
- * Wersja 1.3.1
+ * Wersja 1.3.2
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -24,7 +24,7 @@
  *
  * Starsze opcje nadal dzia\u0142aj\u0105: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 
 const STATE_PL = {
   closed: 'Zamkni\u0119to', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -659,7 +659,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     const pages = r.querySelector('.pages');
     pages.addEventListener('scroll', () => {
       clearTimeout(this._sc);
-      this._sc = setTimeout(() => this.setPage(Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))), 80);
+      this._sc = setTimeout(() => { if (!this._busy) this.setPage(Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))); }, 80);
     }, { passive: true });
     this._key = (e) => {
       if (this._child && this._child.isConnected) return;
@@ -671,14 +671,34 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this._pop = () => { if (!(history.state && history.state.kameraGrid)) this.close(true); };
     history.pushState({ kameraGrid: true }, '');
     window.addEventListener('popstate', this._pop);
-    this._rs = () => this.layout();
+    // obr\u00f3t telefonu: iOS podaje nowe wymiary z op\u00f3\u017anieniem \u2013 przelicz kilka razy i pilnuj bie\u017c\u0105cej strony
+    this._rs = () => {
+      const keep = this.page;
+      this._busy = true;
+      cancelAnimationFrame(this._raf);
+      this._raf = requestAnimationFrame(() => this.layout(keep));
+      clearTimeout(this._rt1); clearTimeout(this._rt2);
+      this._rt1 = setTimeout(() => this.layout(keep), 250);
+      this._rt2 = setTimeout(() => { this.layout(keep); this._busy = false; }, 600);
+    };
     window.addEventListener('resize', this._rs);
+    window.addEventListener('orientationchange', this._rs);
+    if (window.ResizeObserver) {
+      let w0 = 0, h0 = 0;
+      this._ro = new ResizeObserver((en) => {
+        const r = en[0].contentRect;
+        if (Math.abs(r.width - w0) < 2 && Math.abs(r.height - h0) < 2) return;   // pierwsze wywo\u0142anie / bez zmiany
+        const first = !w0; w0 = r.width; h0 = r.height;
+        if (!first) this._rs();
+      });
+    }
 
     this._fill = this.cfg.fill !== false;
     this.classList.toggle('fill', this._fill);
     document.body.appendChild(this);
     this._ov = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
     if (this.cfg.real_fullscreen !== false) this.toggleReal(true);
+    if (this._ro) this._ro.observe(this.shadowRoot.querySelector('.pages'));
     this.layout();
     this.page = -1; this.setPage(0);
     this._timer = setInterval(() => this.refresh(), Math.max(1, +this.cfg.refresh || 2) * 1000);
@@ -686,9 +706,9 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 
   set hass(h) { this._hass = h; this.borders(); if (this._child && this._child.isConnected) this._child.hass = h; if (this._streams) this._streams.forEach((s) => { s.hass = h; }); }
 
-  layout() {
+  layout(keep) {
     const pages = this.shadowRoot.querySelector('.pages');
-    if (!pages) return;
+    if (!pages || !pages.clientWidth) return;
     const [a, b] = String(this.cfg.aspect_ratio || '16/9').split('/').map(Number);
     const ratio = a && b ? a / b : 16 / 9;
     const w = pages.clientWidth - 8, h = pages.clientHeight;
@@ -699,14 +719,21 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
         const g = p.querySelector('.grid');
         g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
         g.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+        g.style.gridAutoRows = '';
         return;
       }
+      p.querySelector('.grid').style.gridTemplateRows = '';
       let tw = (w - (cols - 1) * 4) / cols;
       if (tw / ratio * rows + (rows - 1) * 4 > h) tw = ((h - (rows - 1) * 4) / rows) * ratio;
       const g = p.querySelector('.grid');
       g.style.gridTemplateColumns = `repeat(${cols}, ${Math.floor(tw)}px)`;
     });
-    if (this.page >= 0) pages.scrollLeft = this.page * pages.clientWidth;
+    const p = keep != null && keep >= 0 ? keep : this.page;
+    if (p >= 0) {
+      pages.style.scrollSnapType = 'none';            // bez tego Safari \u201eprzyci\u0105ga\u201d do z\u0142ej strony po obrocie
+      pages.scrollLeft = p * pages.clientWidth;
+      requestAnimationFrame(() => { pages.style.scrollSnapType = ''; });
+    }
   }
 
   go(p) {
@@ -792,6 +819,9 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     window.removeEventListener('keydown', this._key);
     window.removeEventListener('popstate', this._pop);
     window.removeEventListener('resize', this._rs);
+    window.removeEventListener('orientationchange', this._rs);
+    if (this._ro) this._ro.disconnect();
+    clearTimeout(this._rt1); clearTimeout(this._rt2); cancelAnimationFrame(this._raf);
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     if (!fromPop && history.state && history.state.kameraGrid) history.back();
     (this._streams || []).forEach((s) => s.remove());
