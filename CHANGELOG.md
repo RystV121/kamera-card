@@ -1,5 +1,9 @@
 # Zmiany
 
+### 1.3.1
+- Widok całości: kamery wypełniają cały ekran w pionie i w poziomie (obraz lekko przycięty po bokach). Opcja `fill: false` przywraca pełny kadr z marginesami.
+- Telefon poziomo: pasek z X i kropki stron leżą na obrazie, żeby kamery miały całą wysokość ekranu.
+
 ### 1.3.0
 - Nowa karta `custom:kamera-grid-card` – przycisk „Widok całości”, który otwiera na pełnym ekranie siatkę wszystkich kamer.
 - Po 4 kamery na stronę (do wyboru 1/2/4/6/9), strony przewijane palcem w bok, kropki i licznik stron, X w lewym górnym rogu.

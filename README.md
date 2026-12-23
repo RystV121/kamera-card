@@ -65,6 +65,7 @@ columns: 0                  # 0 = automatycznie, albo 1/2/3
 refresh: 2                  # odświeżanie obrazów w sekundach
 live: false                 # obraz na żywo w siatce (tylko widoczna strona)
 show_names: true
+fill: true                  # kafle na cały ekran; false = pełny kadr z marginesami
 ```
 
 ## Uwagi (iPhone)

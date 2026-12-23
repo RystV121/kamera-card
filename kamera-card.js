@@ -1,5 +1,5 @@
 /* kamera-card \u2013 podgl\u0105d kamery + okno na \u017cywo (bez browser_mod)
- * Wersja 1.3.0
+ * Wersja 1.3.1
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -20,11 +20,11 @@
  *   type: custom:kamera-grid-card
  *   name: Widok ca\u0142o\u015bci
  *   cameras: [ { entity: camera.a, name: Brama }, camera.b, ... ]
- *   per_page: 4 \u00b7 columns: auto (1/2/3) \u00b7 refresh: 2 \u00b7 live: false \u00b7 show_names: true
+ *   per_page: 4 \u00b7 fill: true \u00b7 columns: auto (1/2/3) \u00b7 refresh: 2 \u00b7 live: false \u00b7 show_names: true
  *
  * Starsze opcje nadal dzia\u0142aj\u0105: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 
 const STATE_PL = {
   closed: 'Zamkni\u0119to', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -621,6 +621,21 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 .dots i.on { background: #fff; transform: scale(1.25); }
 .dots.one { display: none; }
 .empty { margin: auto; color: rgba(255,255,255,.6); }
+/* wype\u0142nienie: kafle rozci\u0105gni\u0119te na ca\u0142e okno (obraz lekko przyci\u0119ty po bokach) */
+:host(.fill) .page { padding: 0 2px; }
+:host(.fill) .grid { align-content: stretch; justify-content: stretch; gap: 3px; }
+:host(.fill) .tile { aspect-ratio: auto; width: 100%; height: 100%; border-radius: 4px; }
+:host(.fill) .tile::after { border-radius: 4px; }
+/* telefon poziomo: pasek i kropki nad obrazem, \u017ceby kamery mia\u0142y ca\u0142\u0105 wysoko\u015b\u0107 */
+@media (orientation: landscape) and (max-height: 600px) {
+  .top { position: absolute; top: 0; left: 0; right: 0; z-index: 5; padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 18px max(10px, env(safe-area-inset-left));
+    background: linear-gradient(rgba(0,0,0,.7), rgba(0,0,0,0)); pointer-events: none; }
+  .top > * { pointer-events: auto; } .t, .pg { pointer-events: none; }
+  .x, .full { width: 36px; height: 36px; background: rgba(0,0,0,.55); }
+  .dots { position: absolute; left: 0; right: 0; bottom: max(4px, env(safe-area-inset-bottom)); z-index: 5; padding: 0; pointer-events: none; }
+  .dots i { pointer-events: auto; box-shadow: 0 0 3px rgba(0,0,0,.8); }
+  :host { padding-top: 0; padding-bottom: 0; }
+}
 </style>
 <div class="top"><button class="x" title="Zamknij">${svg(ICONS.close)}</button>
   <div class="t"></div><div class="pg"></div>
@@ -659,6 +674,8 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this._rs = () => this.layout();
     window.addEventListener('resize', this._rs);
 
+    this._fill = this.cfg.fill !== false;
+    this.classList.toggle('fill', this._fill);
     document.body.appendChild(this);
     this._ov = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
     if (this.cfg.real_fullscreen !== false) this.toggleReal(true);
@@ -678,6 +695,12 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this.shadowRoot.querySelectorAll('.page').forEach((p, i) => {
       const cols = +this.cfg.columns > 0 ? Math.min(+this.cfg.columns, this.per) : bestCols(this.per, w, h, ratio);
       const rows = Math.ceil(this.per / cols);
+      if (this._fill) {
+        const g = p.querySelector('.grid');
+        g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        g.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+        return;
+      }
       let tw = (w - (cols - 1) * 4) / cols;
       if (tw / ratio * rows + (rows - 1) * 4 > h) tw = ((h - (rows - 1) * 4) / rows) * ratio;
       const g = p.querySelector('.grid');
@@ -839,11 +862,12 @@ const GRID_SCHEMA = [
   { type: 'grid', name: '', schema: [
     { name: 'live', selector: { boolean: {} } },
     { name: 'show_names', selector: { boolean: {} } },
+    { name: 'fill', selector: { boolean: {} } },
   ] },
 ];
 const GRID_LABELS = { name: 'Nazwa przycisku', icon: 'Ikona', per_page: 'Kamer na stron\u0119', refresh: 'Od\u015bwie\u017canie obraz\u00f3w',
-  live: 'Obraz na \u017cywo w siatce', show_names: 'Nazwy na kafelkach', columns: 'Kolumny' };
-const GRID_HELPERS = { columns: 'Automatycznie: najwi\u0119ksze kafle \u2013 na telefonie pionowo jedna pod drug\u0105, poziomo 2\u00d72.', live: 'Na \u017cywo tylko dla widocznej strony. Bardziej obci\u0105\u017ca telefon i sie\u0107.' };
+  live: 'Obraz na \u017cywo w siatce', show_names: 'Nazwy na kafelkach', columns: 'Kolumny', fill: 'Wype\u0142nij ca\u0142y ekran' };
+const GRID_HELPERS = { fill: 'Kafle na ca\u0142y ekran (obraz lekko przyci\u0119ty). Wy\u0142\u0105czone: pe\u0142ny kadr z czarnymi marginesami.', columns: 'Automatycznie: najwi\u0119ksze kafle \u2013 na telefonie pionowo jedna pod drug\u0105, poziomo 2\u00d72.', live: 'Na \u017cywo tylko dla widocznej strony. Bardziej obci\u0105\u017ca telefon i sie\u0107.' };
 const GCAM_SCHEMA = [
   { type: 'grid', name: '', schema: [
     { name: 'entity', required: true, selector: { entity: { domain: 'camera' } } },
@@ -860,14 +884,14 @@ class KameraGridCardEditor extends HTMLElement {
   set hass(h) { this._hass = h; this.shadowRoot && this.shadowRoot.querySelectorAll('ha-form').forEach((f) => { f.hass = h; }); if (!this._done) this._render(); }
   _data() {
     const c = this._config;
-    return { name: c.name || '', icon: c.icon || '', per_page: String(c.per_page || 4), columns: String(c.columns || 0), refresh: c.refresh || 2, live: !!c.live, show_names: c.show_names !== false };
+    return { name: c.name || '', icon: c.icon || '', per_page: String(c.per_page || 4), columns: String(c.columns || 0), refresh: c.refresh || 2, live: !!c.live, show_names: c.show_names !== false, fill: c.fill !== false };
   }
   _emit(cfg) {
     const c = { ...cfg };
     if (!c.name) delete c.name; if (!c.icon) delete c.icon;
     if (c.per_page) c.per_page = +c.per_page; if (c.per_page === 4) delete c.per_page;
     c.columns = +c.columns || 0; if (!c.columns) delete c.columns;
-    if (c.refresh === 2) delete c.refresh; if (!c.live) delete c.live; if (c.show_names !== false) delete c.show_names;
+    if (c.refresh === 2) delete c.refresh; if (!c.live) delete c.live; if (c.show_names !== false) delete c.show_names; if (c.fill !== false) delete c.fill;
     this._config = c;
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: c }, bubbles: true, composed: true }));
   }
