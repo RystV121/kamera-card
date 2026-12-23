@@ -1,0 +1,24 @@
+name: Wydanie
+on:
+  push:
+    branches: [main]
+    paths: [kamera-card.js]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Odczytaj wersję z pliku
+        id: v
+        run: echo "version=$(grep -oP "const VERSION = '\K[0-9.]+" kamera-card.js)" >> "$GITHUB_OUTPUT"
+      - name: Utwórz wydanie, jeśli go nie ma
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then echo "v$V już istnieje"; exit 0; fi
+          notes=$(awk -v v="$V" '$0 ~ "^### "v {f=1; next} /^### / {f=0} f' CHANGELOG.md)
+          gh release create "v$V" kamera-card.js --title "Kamera Card $V" --notes "${notes:-Wersja $V}"
