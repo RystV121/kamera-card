@@ -1,5 +1,5 @@
 /* kamera-card \u2013 podgl\u0105d kamery + okno na \u017cywo (bez browser_mod)
- * Wersja 1.3.2
+ * Wersja 1.3.3
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -24,7 +24,7 @@
  *
  * Starsze opcje nadal dzia\u0142aj\u0105: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 
 const STATE_PL = {
   closed: 'Zamkni\u0119to', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -608,7 +608,12 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
   -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior: contain; }
 .pages::-webkit-scrollbar { display: none; }
 .page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0 4px; }
-.grid { display: grid; gap: 4px; width: 100%; height: 100%; align-content: center; justify-content: center; }
+.pages { container-type: size; }
+:host { --c: var(--cp, 1); --r: var(--rp, 4); }
+@media (orientation: landscape) { :host { --c: var(--cl, 2); --r: var(--rl, 2); } }
+.grid { display: grid; gap: 4px; width: 100%; height: 100%; align-content: center; justify-content: center;
+  --tw: min(calc((100cqw - 8px - (var(--c) - 1) * 4px) / var(--c)), calc((100cqh - (var(--r) - 1) * 4px) / var(--r) * var(--ar, 1.7778)));
+  grid-template-columns: repeat(var(--c), var(--tw)); }
 .tile { position: relative; background: #111; border-radius: 6px; overflow: hidden; aspect-ratio: ${ratio}; cursor: pointer; box-sizing: border-box; }
 .tile img, .tile ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile .nm { position: absolute; left: 6px; bottom: 6px; padding: 3px 8px; border-radius: 7px; background: rgba(0,0,0,.6); font-size: 12px; font-weight: 600; z-index: 2; }
@@ -623,7 +628,8 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 .empty { margin: auto; color: rgba(255,255,255,.6); }
 /* wype\u0142nienie: kafle rozci\u0105gni\u0119te na ca\u0142e okno (obraz lekko przyci\u0119ty po bokach) */
 :host(.fill) .page { padding: 0 2px; }
-:host(.fill) .grid { align-content: stretch; justify-content: stretch; gap: 3px; }
+:host(.fill) .grid { align-content: stretch; justify-content: stretch; gap: 3px;
+  grid-template-columns: repeat(var(--c), minmax(0, 1fr)); grid-template-rows: repeat(var(--r), minmax(0, 1fr)); }
 :host(.fill) .tile { aspect-ratio: auto; width: 100%; height: 100%; border-radius: 4px; }
 :host(.fill) .tile::after { border-radius: 4px; }
 /* telefon poziomo: pasek i kropki nad obrazem, \u017ceby kamery mia\u0142y ca\u0142\u0105 wysoko\u015b\u0107 */
@@ -699,6 +705,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this._ov = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
     if (this.cfg.real_fullscreen !== false) this.toggleReal(true);
     if (this._ro) this._ro.observe(this.shadowRoot.querySelector('.pages'));
+    this.setupLayout();
     this.layout();
     this.page = -1; this.setPage(0);
     this._timer = setInterval(() => this.refresh(), Math.max(1, +this.cfg.refresh || 2) * 1000);
@@ -706,31 +713,29 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 
   set hass(h) { this._hass = h; this.borders(); if (this._child && this._child.isConnected) this._child.hass = h; if (this._streams) this._streams.forEach((s) => { s.hass = h; }); }
 
-  layout(keep) {
-    const pages = this.shadowRoot.querySelector('.pages');
-    if (!pages || !pages.clientWidth) return;
+  /* uk\u0142ad liczony raz dla obu orientacji; prze\u0142\u0105cza go CSS (@media orientation), wi\u0119c obr\u00f3t dzia\u0142a od razu,
+     bez czekania na zdarzenia resize, kt\u00f3re na iOS przychodz\u0105 ze starymi wymiarami */
+  setupLayout() {
     const [a, b] = String(this.cfg.aspect_ratio || '16/9').split('/').map(Number);
     const ratio = a && b ? a / b : 16 / 9;
-    const w = pages.clientWidth - 8, h = pages.clientHeight;
-    this.shadowRoot.querySelectorAll('.page').forEach((p, i) => {
-      const cols = +this.cfg.columns > 0 ? Math.min(+this.cfg.columns, this.per) : bestCols(this.per, w, h, ratio);
-      const rows = Math.ceil(this.per / cols);
-      if (this._fill) {
-        const g = p.querySelector('.grid');
-        g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-        g.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
-        g.style.gridAutoRows = '';
-        return;
-      }
-      p.querySelector('.grid').style.gridTemplateRows = '';
-      let tw = (w - (cols - 1) * 4) / cols;
-      if (tw / ratio * rows + (rows - 1) * 4 > h) tw = ((h - (rows - 1) * 4) / rows) * ratio;
-      const g = p.querySelector('.grid');
-      g.style.gridTemplateColumns = `repeat(${cols}, ${Math.floor(tw)}px)`;
-    });
+    const sw = (window.screen && screen.width) || window.innerWidth, sh = (window.screen && screen.height) || window.innerHeight;
+    const S = Math.max(sw, sh, window.innerWidth, window.innerHeight), s = Math.min(sw, sh);
+    const fixed = +this.cfg.columns > 0 ? Math.min(+this.cfg.columns, this.per) : 0;
+    const cp = fixed || bestCols(this.per, s - 8, S - 130, ratio);   // pion: pasek na g\u00f3rze i kropki na dole
+    const cl = fixed || bestCols(this.per, S - 8, s, ratio);         // poziom: pasek i kropki na obrazie
+    const st = this.style;
+    st.setProperty('--cp', cp); st.setProperty('--rp', Math.ceil(this.per / cp));
+    st.setProperty('--cl', cl); st.setProperty('--rl', Math.ceil(this.per / cl));
+    st.setProperty('--ar', ratio);
+  }
+
+  layout(keep) {
+    // tylko pilnuje bie\u017c\u0105cej strony po zmianie szeroko\u015bci (obr\u00f3t)
+    const pages = this.shadowRoot.querySelector('.pages');
+    if (!pages || !pages.clientWidth) return;
     const p = keep != null && keep >= 0 ? keep : this.page;
     if (p >= 0) {
-      pages.style.scrollSnapType = 'none';            // bez tego Safari \u201eprzyci\u0105ga\u201d do z\u0142ej strony po obrocie
+      pages.style.scrollSnapType = 'none';
       pages.scrollLeft = p * pages.clientWidth;
       requestAnimationFrame(() => { pages.style.scrollSnapType = ''; });
     }

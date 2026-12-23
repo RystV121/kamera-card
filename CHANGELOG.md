@@ -1,5 +1,8 @@
 # Zmiany
 
+### 1.3.3
+- Widok całości: układ siatki dla pionu i poziomu liczony raz przy otwarciu i przełączany przez CSS (`@media (orientation)` + container queries). Obrót działa natychmiast – wcześniej na iPhonie układ „spóźniał się” o jeden obrót (pion wyglądał jak poziom i odwrotnie).
+
 ### 1.3.2
 - Widok całości: poprawne przeliczanie siatki po obróceniu telefonu (iOS podaje nowe wymiary z opóźnieniem – przeliczanie kilka razy + ResizeObserver).
 - Po obrocie zostaje ta sama strona, bez przeskakiwania.
