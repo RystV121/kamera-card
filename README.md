@@ -44,6 +44,29 @@ confirm_open: true
 | `aspect_ratio` | `16/9` | proporcje obrazu |
 | `alert_entity` / `alert_ok` | – / `closed` | ramka zależna od dowolnej encji |
 
+## Widok całości (siatka kamer)
+Przycisk, który otwiera na pełnym ekranie siatkę wszystkich wybranych kamer. Kamery są po 4 na stronę, a strony przewija się palcem w bok. Stuknięcie kafla otwiera daną kamerę na żywo. Okno zamyka się X-em w lewym górnym rogu, nie trzeba robić osobnego dashboardu.
+
+```yaml
+type: custom:kamera-grid-card
+name: Widok całości
+icon: mdi:view-grid
+cameras:
+  - entity: camera.wjazd
+    name: Wjazd
+    covers:                 # opcjonalnie – przyciski bram po otwarciu kamery
+      - entity: cover.brama_wjazdowa
+        name: Brama
+  - entity: camera.ogrod
+    name: Ogród
+  - camera.taras
+per_page: 4                 # 1, 2, 4, 6, 9
+columns: 0                  # 0 = automatycznie, albo 1/2/3
+refresh: 2                  # odświeżanie obrazów w sekundach
+live: false                 # obraz na żywo w siatce (tylko widoczna strona)
+show_names: true
+```
+
 ## Uwagi (iPhone)
 - W aplikacji HA pełny ekran działa jako powiększenie obrazu na cały ekran, bo iOS blokuje stronom prawdziwy pełny ekran.
 - Suwak głośności pojawia się tylko tam, gdzie urządzenie na to pozwala. Na iPhonie jest tylko przycisk dźwięku.

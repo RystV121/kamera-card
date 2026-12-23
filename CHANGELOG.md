@@ -1,5 +1,12 @@
 # Zmiany
 
+### 1.3.0
+- Nowa karta `custom:kamera-grid-card` – przycisk „Widok całości”, który otwiera na pełnym ekranie siatkę wszystkich kamer.
+- Po 4 kamery na stronę (do wyboru 1/2/4/6/9), strony przewijane palcem w bok, kropki i licznik stron, X w lewym górnym rogu.
+- Stuknięcie kafla otwiera tę kamerę na żywo (z bramami, jeśli są przypisane); zamknięcie wraca do siatki.
+- Ramka pomarańczowa/czerwona na kaflach z bramami, czerwona ikona przycisku, gdy któraś brama jest otwarta.
+- Konfigurator z listą kamer i zmianą kolejności strzałkami.
+
 ### 1.2.1
 - Konfigurator: wpisywanie nazw nie chowa już klawiatury po każdej literze (formularz nie przebudowuje się przy zmianie).
 - Konfigurator: nowo dodana, jeszcze pusta brama nie znika przy edycji innych pól.

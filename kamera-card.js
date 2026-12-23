@@ -1,5 +1,5 @@
 /* kamera-card \u2013 podgl\u0105d kamery + okno na \u017cywo (bez browser_mod)
- * Wersja 1.2.1
+ * Wersja 1.3.0
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -16,9 +16,15 @@
  * refresh: 10                        (co ile sekund od\u015bwie\u017ca\u0107 podgl\u0105d)
  * aspect_ratio: 16/9
  *
+ * Widok ca\u0142o\u015bci (siatka kamer w oknie na pe\u0142ny ekran):
+ *   type: custom:kamera-grid-card
+ *   name: Widok ca\u0142o\u015bci
+ *   cameras: [ { entity: camera.a, name: Brama }, camera.b, ... ]
+ *   per_page: 4 \u00b7 columns: auto (1/2/3) \u00b7 refresh: 2 \u00b7 live: false \u00b7 show_names: true
+ *
  * Starsze opcje nadal dzia\u0142aj\u0105: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 
 const STATE_PL = {
   closed: 'Zamkni\u0119to', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -44,6 +50,7 @@ const ICONS = {
   gate: 'M9,6V11H7V7H5V11H3V9H1V21H3V19H5V21H7V19H9V21H11V19H13V21H15V19H17V21H19V19H21V21H23V9H21V11H19V7H17V11H15V6H13V11H11V6H9M3,13H5V17H3V13M7,13H9V17H7V13M11,13H13V17H11V13M15,13H17V17H15V13M19,13H21V17H19V13Z',
   del: 'M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z',
   add: 'M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z',
+  grid: 'M3,11H11V3H3M3,21H11V13H3M13,21H21V13H13M13,3V11H21V3',
 };
 const svg = (p) => `<svg viewBox="0 0 24 24"><path d="${p}"/></svg>`;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -90,7 +97,7 @@ async function ensureStream() {
 class KameraDialog extends HTMLElement {
   constructor() { super(); this.attachShadow({ mode: 'open' }); }
 
-  open(card) {
+  open(card, parent) {
     this.card = card; this.cfg = card._config; this._hass = card._hass;
     this.covers = coverList(this.cfg);
     const r = this.shadowRoot;
@@ -184,7 +191,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
         };
       });
     });
-    document.body.appendChild(this);
+    (parent || document.body).appendChild(this);
     this.startVideo();
     this.update();
   }
@@ -560,9 +567,380 @@ button svg { width: 22px; height: 22px; fill: currentColor; }
 }
 if (!customElements.get('kamera-card-editor')) customElements.define('kamera-card-editor', KameraCardEditor);
 
+/* ---------- widok ca\u0142o\u015bci: siatka kamer w oknie na pe\u0142ny ekran ---------- */
+function bestCols(n, w, h, ratio) {
+  // liczba kolumn daj\u0105ca najwi\u0119ksze kafle dla n kamer w oknie w\u00d7h
+  let best = 1, bestA = 0;
+  for (let c = 1; c <= n; c++) {
+    const r = Math.ceil(n / c);
+    let tw = w / c, th = tw / ratio;
+    if (th * r > h) { th = h / r; tw = th * ratio; }
+    if (tw * th > bestA + 1) { bestA = tw * th; best = c; }
+  }
+  return best;
+}
+
+class KameraGridDialog extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }); }
+
+  open(card) {
+    this.card = card; this.cfg = card._config; this._hass = card._hass;
+    this.cams = (this.cfg.cameras || []).map((x) => (typeof x === 'string' ? { entity: x } : x)).filter((x) => x && x.entity);
+    this.per = Math.max(1, Math.min(9, +this.cfg.per_page || 4));
+    this.pages = [];
+    for (let i = 0; i < this.cams.length; i += this.per) this.pages.push(this.cams.slice(i, i + this.per));
+    const ratio = this.cfg.aspect_ratio || '16/9';
+    const r = this.shadowRoot;
+    r.innerHTML = `
+<style>
+:host { position: fixed; inset: 0; z-index: 9998; background: #000; color: #fff; display: flex; flex-direction: column;
+  font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif); animation: fade .15s ease;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+button { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; -webkit-tap-highlight-color: transparent; }
+button svg { width: 24px; height: 24px; fill: currentColor; }
+.top { display: flex; align-items: center; gap: 10px; padding: 8px 10px; flex: none; }
+.x { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.14); }
+.t { flex: 1; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg { font-size: 13px; color: rgba(255,255,255,.65); font-variant-numeric: tabular-nums; }
+.full { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.14); }
+.pages { flex: 1; min-height: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior: contain; }
+.pages::-webkit-scrollbar { display: none; }
+.page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0 4px; }
+.grid { display: grid; gap: 4px; width: 100%; height: 100%; align-content: center; justify-content: center; }
+.tile { position: relative; background: #111; border-radius: 6px; overflow: hidden; aspect-ratio: ${ratio}; cursor: pointer; box-sizing: border-box; }
+.tile img, .tile ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile .nm { position: absolute; left: 6px; bottom: 6px; padding: 3px 8px; border-radius: 7px; background: rgba(0,0,0,.6); font-size: 12px; font-weight: 600; z-index: 2; }
+.tile .off { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5); font-size: 13px; }
+.tile .off[hidden], .tile .nm[hidden] { display: none; }
+.tile::after { content: ''; position: absolute; inset: 0; border-radius: 6px; pointer-events: none; z-index: 3; }
+.tile.part::after { box-shadow: inset 0 0 0 3px #ff9800; } .tile.all::after { box-shadow: inset 0 0 0 3px #f44336; }
+.dots { flex: none; display: flex; justify-content: center; gap: 7px; padding: 8px 0 10px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.3); transition: background .2s, transform .2s; }
+.dots i.on { background: #fff; transform: scale(1.25); }
+.dots.one { display: none; }
+.empty { margin: auto; color: rgba(255,255,255,.6); }
+</style>
+<div class="top"><button class="x" title="Zamknij">${svg(ICONS.close)}</button>
+  <div class="t"></div><div class="pg"></div>
+  <button class="full" title="Pe\u0142ny ekran">${svg(ICONS.full)}</button></div>
+<div class="pages">${this.pages.length ? this.pages.map((p, pi) => `<div class="page" data-p="${pi}"><div class="grid">${p.map((c, ci) =>
+  `<div class="tile" data-i="${pi * this.per + ci}"><img alt=""><div class="off" hidden>Niedost\u0119pna</div><div class="nm"></div></div>`).join('')}</div></div>`).join('')
+  : '<div class="empty">Dodaj kamery w konfiguracji przycisku.</div>'}</div>
+<div class="dots ${this.pages.length > 1 ? '' : 'one'}">${this.pages.map((_, i) => `<i data-p="${i}"></i>`).join('')}</div>`;
+
+    r.querySelector('.t').textContent = this.cfg.title || this.cfg.name || 'Monitoring';
+    r.querySelectorAll('.tile').forEach((t) => {
+      const cam = this.cams[+t.dataset.i];
+      const st = this._hass.states[cam.entity];
+      t.querySelector('.nm').textContent = cam.name || (st && st.attributes.friendly_name) || cam.entity;
+      if (this.cfg.show_names === false) t.querySelector('.nm').hidden = true;
+      t.onclick = () => this.openCam(cam, t);
+    });
+    r.querySelector('.x').onclick = () => this.close();
+    r.querySelector('.full').onclick = () => this.toggleReal();
+    r.querySelectorAll('.dots i').forEach((d) => { d.onclick = () => this.go(+d.dataset.p); });
+    const pages = r.querySelector('.pages');
+    pages.addEventListener('scroll', () => {
+      clearTimeout(this._sc);
+      this._sc = setTimeout(() => this.setPage(Math.round(pages.scrollLeft / Math.max(1, pages.clientWidth))), 80);
+    }, { passive: true });
+    this._key = (e) => {
+      if (this._child && this._child.isConnected) return;
+      if (e.key === 'Escape') this.close();
+      if (e.key === 'ArrowRight') this.go(this.page + 1);
+      if (e.key === 'ArrowLeft') this.go(this.page - 1);
+    };
+    window.addEventListener('keydown', this._key);
+    this._pop = () => { if (!(history.state && history.state.kameraGrid)) this.close(true); };
+    history.pushState({ kameraGrid: true }, '');
+    window.addEventListener('popstate', this._pop);
+    this._rs = () => this.layout();
+    window.addEventListener('resize', this._rs);
+
+    document.body.appendChild(this);
+    this._ov = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
+    if (this.cfg.real_fullscreen !== false) this.toggleReal(true);
+    this.layout();
+    this.page = -1; this.setPage(0);
+    this._timer = setInterval(() => this.refresh(), Math.max(1, +this.cfg.refresh || 2) * 1000);
+  }
+
+  set hass(h) { this._hass = h; this.borders(); if (this._child && this._child.isConnected) this._child.hass = h; if (this._streams) this._streams.forEach((s) => { s.hass = h; }); }
+
+  layout() {
+    const pages = this.shadowRoot.querySelector('.pages');
+    if (!pages) return;
+    const [a, b] = String(this.cfg.aspect_ratio || '16/9').split('/').map(Number);
+    const ratio = a && b ? a / b : 16 / 9;
+    const w = pages.clientWidth - 8, h = pages.clientHeight;
+    this.shadowRoot.querySelectorAll('.page').forEach((p, i) => {
+      const cols = +this.cfg.columns > 0 ? Math.min(+this.cfg.columns, this.per) : bestCols(this.per, w, h, ratio);
+      const rows = Math.ceil(this.per / cols);
+      let tw = (w - (cols - 1) * 4) / cols;
+      if (tw / ratio * rows + (rows - 1) * 4 > h) tw = ((h - (rows - 1) * 4) / rows) * ratio;
+      const g = p.querySelector('.grid');
+      g.style.gridTemplateColumns = `repeat(${cols}, ${Math.floor(tw)}px)`;
+    });
+    if (this.page >= 0) pages.scrollLeft = this.page * pages.clientWidth;
+  }
+
+  go(p) {
+    if (p < 0 || p >= this.pages.length) return;
+    const pages = this.shadowRoot.querySelector('.pages');
+    pages.scrollTo({ left: p * pages.clientWidth, behavior: 'smooth' });
+    this.setPage(p);
+  }
+
+  setPage(p) {
+    if (p === this.page) return;
+    this.page = p;
+    this.shadowRoot.querySelectorAll('.dots i').forEach((d, i) => d.classList.toggle('on', i === p));
+    this.shadowRoot.querySelector('.pg').textContent = this.pages.length > 1 ? `${p + 1} / ${this.pages.length}` : '';
+    this.refresh(true);
+    if (this.cfg.live) this.liveFor(p);
+  }
+
+  tilesFor(p) { return [...this.shadowRoot.querySelectorAll(`.page[data-p="${p}"] .tile`)]; }
+
+  refresh(near) {
+    if (document.hidden || this.page < 0) return;
+    const ps = near ? [this.page, this.page - 1, this.page + 1] : [this.page];
+    ps.forEach((p) => this.tilesFor(p).forEach((t) => {
+      if (t.classList.contains('live-on')) return;
+      const cam = this.cams[+t.dataset.i];
+      const st = this._hass.states[cam.entity];
+      const off = !st || st.state === 'unavailable';
+      t.querySelector('.off').hidden = !off;
+      if (off || !st.attributes.entity_picture) return;
+      const img = t.querySelector('img');
+      const n = new Image();
+      n.onload = () => { img.src = n.src; };
+      n.src = `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, t.clientWidth * (window.devicePixelRatio || 1)))}&t=${Date.now()}`;
+    }));
+    this.borders();
+  }
+
+  borders() {
+    if (!this.shadowRoot) return;
+    this.shadowRoot.querySelectorAll('.tile').forEach((t) => {
+      const cam = this.cams[+t.dataset.i];
+      const al = coverList(cam).map((x) => x.entity);
+      const open = al.filter((e) => isOpen(this._hass, e)).length;
+      t.classList.toggle('all', al.length > 0 && open === al.length);
+      t.classList.toggle('part', open > 0 && open < al.length);
+    });
+  }
+
+  async liveFor(p) {
+    (this._streams || []).forEach((s) => { const t = s.parentElement; s.remove(); if (t) t.classList.remove('live-on'); });
+    this._streams = [];
+    if (!(await ensureStream()) || this.page !== p || !this.isConnected) return;
+    this.tilesFor(p).forEach((t) => {
+      const cam = this.cams[+t.dataset.i];
+      const st = this._hass.states[cam.entity];
+      if (!st || st.state === 'unavailable') return;
+      const s = document.createElement('ha-camera-stream');
+      s.hass = this._hass; s.stateObj = st; s.muted = true; s.controls = false;
+      t.insertBefore(s, t.querySelector('.nm')); t.classList.add('live-on');
+      this._streams.push(s);
+    });
+  }
+
+  openCam(cam, tile) {
+    const fake = { _config: { refresh: 10, alert_ok: 'closed', ...cam }, _hass: this._hass, _src: tile.querySelector('img').src, _dialog: null };
+    const d = document.createElement('kamera-card-dialog');
+    this._child = d;
+    d.open(fake, this.shadowRoot); // w \u015brodku siatki \u2013 dzia\u0142a te\u017c, gdy siatka jest na pe\u0142nym ekranie
+  }
+
+  toggleReal(auto) {
+    const real = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+    if (!real) { if (!auto) this.shadowRoot.querySelector('.full').style.display = 'none'; return; }
+    if (document.fullscreenElement || document.webkitFullscreenElement) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    const p = this.requestFullscreen ? this.requestFullscreen() : this.webkitRequestFullscreen && this.webkitRequestFullscreen();
+    if (p && p.catch) p.catch(() => {});
+    setTimeout(() => this.layout(), 300);
+  }
+
+  close(fromPop) {
+    clearInterval(this._timer); clearTimeout(this._sc);
+    window.removeEventListener('keydown', this._key);
+    window.removeEventListener('popstate', this._pop);
+    window.removeEventListener('resize', this._rs);
+    try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
+    if (!fromPop && history.state && history.state.kameraGrid) history.back();
+    (this._streams || []).forEach((s) => s.remove());
+    document.documentElement.style.overflow = this._ov || '';
+    this.remove();
+    if (this.card) this.card._dialog = null;
+  }
+}
+if (!customElements.get('kamera-grid-dialog')) customElements.define('kamera-grid-dialog', KameraGridDialog);
+
+class KameraGridCard extends HTMLElement {
+  static getConfigElement() { return document.createElement('kamera-grid-card-editor'); }
+  static getStubConfig(h) {
+    return { name: 'Widok ca\u0142o\u015bci', cameras: Object.keys(h.states).filter((k) => k.startsWith('camera.')).slice(0, 4).map((e) => ({ entity: e })) };
+  }
+  setConfig(c) {
+    if (!c) throw new Error('Brak konfiguracji');
+    this._config = { per_page: 4, refresh: 2, ...c };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    const n = (c.cameras || []).length;
+    this.shadowRoot.innerHTML = `
+<style>
+ha-card { display: flex; align-items: center; gap: 12px; padding: 12px; cursor: pointer; height: 100%; box-sizing: border-box; }
+.ic { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none;
+  background: rgba(var(--rgb-primary-color, 3,169,244), .2); color: var(--primary-color); }
+.ic svg { width: 24px; height: 24px; fill: currentColor; }
+.ic ha-icon { --mdc-icon-size: 24px; }
+.n { font-weight: 600; font-size: 14px; color: var(--primary-text-color); }
+.s { font-size: 12px; color: var(--secondary-text-color); }
+.alert .ic { background: rgba(244,67,54,.2); color: #f44336; }
+</style>
+<ha-card><div class="ic">${c.icon ? `<ha-icon icon="${esc(c.icon)}"></ha-icon>` : svg(ICONS.grid)}</div>
+  <div><div class="n">${esc(c.name || 'Widok ca\u0142o\u015bci')}</div><div class="s">${n} ${n === 1 ? 'kamera' : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? 'kamery' : 'kamer'}</div></div></ha-card>`;
+    this.shadowRoot.querySelector('ha-card').onclick = () => this._open();
+  }
+  set hass(h) {
+    this._hass = h;
+    if (this._dialog) this._dialog.hass = h;
+    if (!this._config) return;
+    const any = (this._config.cameras || []).some((cam) => coverList(typeof cam === 'string' ? { entity: cam } : cam).some((cv) => isOpen(h, cv.entity)));
+    const card = this.shadowRoot && this.shadowRoot.querySelector('ha-card');
+    if (card) card.classList.toggle('alert', any);
+  }
+  getCardSize() { return 1; }
+  getGridOptions() { return { columns: 6, rows: 1, min_rows: 1 }; }
+  _open() {
+    if (this._dialog || (this.parentElement && this.parentElement.closest && this.parentElement.closest('hui-card-preview, hui-card-element-editor'))) return;
+    ensureStream();
+    this._dialog = document.createElement('kamera-grid-dialog');
+    this._dialog.open(this);
+  }
+}
+if (!customElements.get('kamera-grid-card')) customElements.define('kamera-grid-card', KameraGridCard);
+
+/* konfigurator widoku ca\u0142o\u015bci */
+const GRID_SCHEMA = [
+  { type: 'grid', name: '', schema: [
+    { name: 'name', selector: { text: {} } },
+    { name: 'icon', selector: { icon: {} } },
+  ] },
+  { type: 'grid', name: '', schema: [
+    { name: 'per_page', selector: { select: { mode: 'dropdown', options: [
+      { value: '1', label: '1' }, { value: '2', label: '2' }, { value: '4', label: '4 (2\u00d72)' }, { value: '6', label: '6' }, { value: '9', label: '9 (3\u00d73)' }] } } },
+    { name: 'columns', selector: { select: { mode: 'dropdown', options: [
+      { value: '0', label: 'Automatycznie' }, { value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }] } } },
+  ] },
+  { name: 'refresh', selector: { number: { min: 1, max: 30, step: 1, mode: 'box', unit_of_measurement: 's' } } },
+  { type: 'grid', name: '', schema: [
+    { name: 'live', selector: { boolean: {} } },
+    { name: 'show_names', selector: { boolean: {} } },
+  ] },
+];
+const GRID_LABELS = { name: 'Nazwa przycisku', icon: 'Ikona', per_page: 'Kamer na stron\u0119', refresh: 'Od\u015bwie\u017canie obraz\u00f3w',
+  live: 'Obraz na \u017cywo w siatce', show_names: 'Nazwy na kafelkach', columns: 'Kolumny' };
+const GRID_HELPERS = { columns: 'Automatycznie: najwi\u0119ksze kafle \u2013 na telefonie pionowo jedna pod drug\u0105, poziomo 2\u00d72.', live: 'Na \u017cywo tylko dla widocznej strony. Bardziej obci\u0105\u017ca telefon i sie\u0107.' };
+const GCAM_SCHEMA = [
+  { type: 'grid', name: '', schema: [
+    { name: 'entity', required: true, selector: { entity: { domain: 'camera' } } },
+    { name: 'name', selector: { text: {} } },
+  ] },
+];
+
+class KameraGridCardEditor extends HTMLElement {
+  setConfig(c) {
+    this._config = { ...c };
+    if (this._done && this.shadowRoot) { this._sync(); return; }
+    this._render();
+  }
+  set hass(h) { this._hass = h; this.shadowRoot && this.shadowRoot.querySelectorAll('ha-form').forEach((f) => { f.hass = h; }); if (!this._done) this._render(); }
+  _data() {
+    const c = this._config;
+    return { name: c.name || '', icon: c.icon || '', per_page: String(c.per_page || 4), columns: String(c.columns || 0), refresh: c.refresh || 2, live: !!c.live, show_names: c.show_names !== false };
+  }
+  _emit(cfg) {
+    const c = { ...cfg };
+    if (!c.name) delete c.name; if (!c.icon) delete c.icon;
+    if (c.per_page) c.per_page = +c.per_page; if (c.per_page === 4) delete c.per_page;
+    c.columns = +c.columns || 0; if (!c.columns) delete c.columns;
+    if (c.refresh === 2) delete c.refresh; if (!c.live) delete c.live; if (c.show_names !== false) delete c.show_names;
+    this._config = c;
+    this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: c }, bubbles: true, composed: true }));
+  }
+  _sync() {
+    const r = this.shadowRoot;
+    const f = r.querySelector('.main'); if (f) f.data = this._data();
+    const cams = this._config.cameras || [];
+    const forms = r.querySelectorAll('.list ha-form');
+    if (forms.length !== cams.length && !(forms.length === cams.length + 1 && this._pending)) { this._renderList(); return; }
+    cams.forEach((cv, i) => { if (forms[i]) forms[i].data = typeof cv === 'string' ? { entity: cv } : cv; });
+  }
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._done = true;
+    const r = this.shadowRoot;
+    r.innerHTML = `
+<style>
+.sec { margin-top: 18px; } .ttl { font-weight: 500; margin: 0 0 8px; font-size: 15px; }
+.hint { color: var(--secondary-text-color); font-size: 12px; margin: -2px 0 10px; }
+.cv { display: flex; gap: 6px; align-items: flex-start; padding: 8px; border: 1px solid var(--divider-color); border-radius: 12px; margin-bottom: 8px; }
+.cv ha-form { flex: 1; }
+button { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--primary-color); font-weight: 500; }
+button svg { width: 22px; height: 22px; fill: currentColor; }
+.b { width: 32px; height: 32px; border-radius: 50%; color: var(--secondary-text-color); margin-top: 12px; }
+.b:hover { background: var(--secondary-background-color); } .b[disabled] { opacity: .3; pointer-events: none; }
+.add { padding: 8px 12px; border-radius: 10px; } .add:hover { background: var(--secondary-background-color); }
+</style>
+<ha-form class="main"></ha-form>
+<div class="sec"><div class="ttl">Kamery</div>
+  <div class="hint">W tej kolejno\u015bci w siatce. Strza\u0142kami zmienisz kolejno\u015b\u0107.</div>
+  <div class="list"></div>
+  <button class="add">${svg(ICONS.add)}Dodaj kamer\u0119</button></div>`;
+    const f = r.querySelector('.main');
+    f.hass = this._hass; f.schema = GRID_SCHEMA; f.data = this._data();
+    f.computeLabel = (s) => GRID_LABELS[s.name] || s.name;
+    f.computeHelper = (s) => GRID_HELPERS[s.name];
+    f.addEventListener('value-changed', (e) => { e.stopPropagation(); this._emit({ ...this._config, ...e.detail.value }); });
+    this._renderList();
+    r.querySelector('.add').onclick = () => {
+      this._rows = [...this._rowsNow(), { entity: '' }]; this._pending = true; this._renderList(true);
+    };
+  }
+  _rowsNow() { return (this._config.cameras || []).map((x) => (typeof x === 'string' ? { entity: x } : { ...x })); }
+  _renderList(keep) {
+    const list = this.shadowRoot.querySelector('.list');
+    if (!keep) { this._rows = this._rowsNow(); this._pending = false; }
+    const rows = this._rows;
+    list.innerHTML = '';
+    const push = () => { const v = rows.filter((x) => x.entity); this._pending = v.length !== rows.length; this._emit({ ...this._config, cameras: v }); };
+    rows.forEach((cv, i) => {
+      const row = document.createElement('div'); row.className = 'cv';
+      const f = document.createElement('ha-form');
+      f.hass = this._hass; f.schema = GCAM_SCHEMA; f.data = cv;
+      f.computeLabel = (s) => ({ entity: 'Kamera', name: 'Nazwa na kafelku' }[s.name] || s.name);
+      f.addEventListener('value-changed', (e) => { e.stopPropagation(); const v = { ...e.detail.value }; if (!v.name) delete v.name; rows[i] = { ...rows[i], ...v }; if (!v.name) delete rows[i].name; push(); });
+      const mk = (icon, title, fn, dis) => { const b = document.createElement('button'); b.className = 'b'; b.title = title; b.innerHTML = svg(icon); if (dis) b.setAttribute('disabled', ''); b.onclick = fn; return b; };
+      const up = mk(ICONS.up, 'W g\u00f3r\u0119', () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; push(); this._renderList(true); }, i === 0);
+      const dn = mk(ICONS.down, 'W d\u00f3\u0142', () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; push(); this._renderList(true); }, i === rows.length - 1);
+      const del = mk(ICONS.del, 'Usu\u0144', () => { rows.splice(i, 1); push(); this._renderList(true); });
+      row.append(f, up, dn, del); list.append(row);
+    });
+  }
+}
+if (!customElements.get('kamera-grid-card-editor')) customElements.define('kamera-grid-card-editor', KameraGridCardEditor);
+
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: 'kamera-card', name: 'Kamera \u2013 podgl\u0105d i okno na \u017cywo', preview: true,
   description: 'Podgl\u0105d co kilka sekund, po stukni\u0119ciu okno na \u017cywo z pe\u0142nym ekranem, PiP, d\u017awi\u0119kiem i sterowaniem bramami.',
+});
+window.customCards.push({
+  type: 'kamera-grid-card', name: 'Kamera \u2013 widok ca\u0142o\u015bci (siatka)', preview: false,
+  description: 'Przycisk otwieraj\u0105cy na pe\u0142nym ekranie siatk\u0119 wszystkich kamer, po 4 na stron\u0119, przewijan\u0105 w bok.',
 });
 console.info(`%c KAMERA-CARD %c ${VERSION} `, 'background:#f44336;color:#fff;font-weight:700', 'background:#333;color:#fff');
