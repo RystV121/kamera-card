@@ -1,5 +1,5 @@
 /* kamera-card – podgląd kamery + okno na żywo (bez browser_mod)
- * Wersja 1.3.3
+ * Wersja 1.4.0
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -13,6 +13,7 @@
  * alert: true                        (ramka: pomarańczowa – część otwarta, czerwona – wszystkie otwarte)
  * show_status: true                  (statusy bram na podglądzie)
  * confirm_open: false                (pytaj przed otwarciem)
+ * live: true                         (podgląd na żywo zamiast zdjęć; bez tego sam włącza się, gdy zdjęcia nie działają)
  * refresh: 10                        (co ile sekund odświeżać podgląd)
  * aspect_ratio: 16/9
  *
@@ -24,7 +25,7 @@
  *
  * Starsze opcje nadal działają: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.3.3';
+const VERSION = '1.4.0';
 
 const STATE_PL = {
   closed: 'Zamknięto', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -93,9 +94,75 @@ async function ensureStream() {
   return !!customElements.get('ha-camera-stream');
 }
 
+/* ---------- podgląd: zdjęcia, a gdy kamera ich nie daje (np. część Dahua) – obraz na żywo ---------- */
+const noSnap = new Set();   // kamery, z których nie udało się pobrać zdjęcia (do odświeżenia strony)
+const snapFails = {};
+/* pobiera zdjęcie; owner pilnuje, żeby zapytania się nie nakładały. ok(url) po sukcesie, dead() gdy trzeba przejść na żywo */
+function loadSnap(owner, entity, url, ok, dead) {
+  if (owner._snapBusy) return;
+  owner._snapBusy = true;
+  const n = new Image();
+  let done = false;
+  const end = (good, weight) => {
+    if (done) return;
+    done = true; clearTimeout(to); owner._snapBusy = false;
+    if (good) { snapFails[entity] = 0; owner._snapOk = true; ok(url); return; }
+    snapFails[entity] = (snapFails[entity] || 0) + weight;
+    if (snapFails[entity] >= (owner._snapOk ? 3 : 2)) { noSnap.add(entity); if (dead) dead(); }
+  };
+  const to = setTimeout(() => { end(false, 2); n.src = ''; }, 8000);
+  n.onload = () => end(n.naturalWidth > 1, 1);
+  n.onerror = () => end(false, 1);
+  n.src = url;
+}
+
+/* obraz na żywo wstawiony w kafel/kartę; zwraca obiekt ze stop() i frame() */
+function mountLive(box, before, hass, entity, onPlay) {
+  const s = document.createElement('ha-camera-stream');
+  s.hass = hass; s.stateObj = hass.states[entity]; s.muted = true; s.controls = false; s.fitMode = 'cover';
+  s.style.pointerEvents = 'none';
+  box.insertBefore(s, before);
+  let video = null;
+  const look = () => {
+    const v = findVideo(s);
+    if (!v || v === video) return;
+    video = v;
+    v.muted = true; v.setAttribute('playsinline', ''); v.playsInline = true;
+    Object.assign(v.style, { width: '100%', height: '100%', maxHeight: 'none', objectFit: 'cover' });
+    let el = v;
+    for (let i = 0; i < 10 && el && el !== s; i++) {
+      el = el.parentElement || (el.getRootNode && el.getRootNode().host);
+      if (el && el !== s && el.style) Object.assign(el.style, { width: '100%', height: '100%', display: 'block' });
+    }
+    if (v.readyState >= 2) onPlay(); else v.addEventListener('loadeddata', onPlay, { once: true });
+  };
+  const timer = setInterval(look, 300);
+  return {
+    el: s,
+    frame() {   // ostatnia klatka jako zdjęcie – maskuje start strumienia w oknie i po powrocie
+      if (!video || video.readyState < 2 || !video.videoWidth) return '';
+      try {
+        const c = document.createElement('canvas'); const k = Math.min(1, 1280 / video.videoWidth);
+        c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
+        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg', 0.8);
+      } catch (e) { return ''; }
+    },
+    stop() { clearInterval(timer); s.remove(); },
+  };
+}
+
+/* gdy otwarte jest okno albo siatka, podglądy pod spodem zatrzymują strumienie */
+const overlays = new Set();
+const liveOwners = new Set();
+const syncAll = () => liveOwners.forEach((o) => o._syncLive());
+document.addEventListener('visibilitychange', syncAll);
+
 /* ---------- okno na żywo ---------- */
 class KameraDialog extends HTMLElement {
   constructor() { super(); this.attachShadow({ mode: 'open' }); }
+  connectedCallback() { overlays.add(this); syncAll(); }
+  disconnectedCallback() { overlays.delete(this); syncAll(); }
 
   open(card, parent) {
     this.card = card; this.cfg = card._config; this._hass = card._hass;
@@ -214,7 +281,8 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     box.prepend(img);
     const tick = () => {
       const s2 = this._hass.states[this.cfg.entity];
-      if (s2 && s2.attributes.entity_picture) img.src = `${s2.attributes.entity_picture}&t=${Date.now()}`;
+      if (!s2 || !s2.attributes.entity_picture || noSnap.has(this.cfg.entity)) return;
+      loadSnap(this, this.cfg.entity, `${s2.attributes.entity_picture}&t=${Date.now()}`, (u) => { img.src = u; });
     };
     if (this.card && this.card._src) img.src = this.card._src;
     tick(); this._img = setInterval(tick, 1000);
@@ -338,6 +406,8 @@ class KameraCard extends HTMLElement {
   _build() {
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     const c = this._config;
+    if (this._live) { this._live.stop(); this._live = null; }
+    this._snapOk = false; this._src = ''; this._playing = false;
     this.shadowRoot.innerHTML = `
 <style>
 ha-card { overflow: hidden; cursor: pointer; transition: border-color .2s, box-shadow .2s; }
@@ -347,6 +417,8 @@ ha-card.all { border: 3px solid #f44336 !important; box-shadow: 0 0 14px rgba(24
 img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .off { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.6); font-size: 14px; }
 .off[hidden] { display: none; }
+img:not([src]) { visibility: hidden; }
+ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .chips { position: absolute; left: 8px; bottom: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px 4px 6px; border-radius: 10px; background: rgba(0,0,0,.6);
   color: #fff; font-size: 12px; font-weight: 600; font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif); }
@@ -376,30 +448,69 @@ img { width: 100%; height: 100%; display: block; object-fit: cover; }
       chips.innerHTML = covers.map((cv) => `<span class="chip ${isOpen(h, cv.entity) ? 'open' : ''}">${svg(ICONS.gate)}${esc(coverName(h, cv))}: ${esc(stateText(h, cv.entity))}</span>`).join('');
     } else chips.innerHTML = '';
     const off = !st || st.state === 'unavailable';
-    this.shadowRoot.querySelector('.off').hidden = !off;
+    const msg = this.shadowRoot.querySelector('.off');
+    msg.textContent = off ? 'Kamera niedostępna' : 'Ładowanie obrazu…';
+    msg.hidden = !off && !!(this._src || this._playing);
+    if (this._live) this._live.el.hass = h;
+    this._syncLive();
     if (!off && Date.now() - this._last > c.refresh * 1000) this._refresh();
   }
 
   _refresh() {
     const st = this._hass && this._hass.states[this._config.entity];
-    if (!st || !st.attributes.entity_picture || document.hidden) return;
+    if (!st || st.state === 'unavailable' || !st.attributes.entity_picture || document.hidden || this._wantLive()) return;
     this._last = Date.now();
-    const img = this.shadowRoot.querySelector('img');
-    const n = new Image();
-    n.onload = () => { img.src = n.src; this._src = n.src; };
-    n.src = `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, this.clientWidth * (window.devicePixelRatio || 1)))}&t=${this._last}`;
+    loadSnap(this, this._config.entity, `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, this.clientWidth * (window.devicePixelRatio || 1)))}&t=${this._last}`,
+      (u) => this._show(u), () => this._syncLive());
+    if (snapFails[this._config.entity]) setTimeout(() => this.isConnected && this._refresh(), 2000);
+  }
+  _show(u) {
+    if (!u) return;
+    this._src = u;
+    this.shadowRoot.querySelector('img').src = u;
+    this.shadowRoot.querySelector('.off').hidden = true;
+  }
+
+  /* podgląd na żywo: tylko gdy karta jest na ekranie i nic jej nie zasłania */
+  _wantLive() { return this._config.live === true || noSnap.has(this._config.entity); }
+  async _syncLive() {
+    if (!this._hass || !this.shadowRoot) return;
+    const ent = this._config.entity;
+    const want = () => {
+      const st = this._hass.states[ent];
+      return this._config.entity === ent && this.isConnected && this._visible && !document.hidden && !overlays.size && this._wantLive() && !!st && st.state !== 'unavailable';
+    };
+    if (!want()) {
+      if (this._live) { this._show(this._live.frame()); this._live.stop(); this._live = null; this._playing = false; }
+      return;
+    }
+    if (this._live || !(await ensureStream()) || this._live || !want()) return;
+    this._live = mountLive(this.shadowRoot.querySelector('.wrap'), this.shadowRoot.querySelector('.chips'), this._hass, ent,
+      () => { this._playing = true; this.shadowRoot.querySelector('.off').hidden = true; });
   }
 
   connectedCallback() {
     ensureStream();
     clearInterval(this._timer);
     this._timer = setInterval(() => this._refresh(), (this._config.refresh || 10) * 1000);
+    liveOwners.add(this);
+    if (window.IntersectionObserver) {
+      this._io = new IntersectionObserver((en) => { this._visible = en[en.length - 1].isIntersecting; this._syncLive(); }, { rootMargin: '100px' });
+      this._io.observe(this);
+    } else { this._visible = true; this._syncLive(); }
     this._refresh();
   }
-  disconnectedCallback() { clearInterval(this._timer); }
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    liveOwners.delete(this);
+    if (this._io) { this._io.disconnect(); this._io = null; }
+    this._visible = false; this._playing = false;
+    if (this._live) { this._live.stop(); this._live = null; }
+  }
 
   _open() {
     if (this._dialog || this._editMode()) return;
+    if (this._live) this._show(this._live.frame());
     this._dialog = document.createElement('kamera-card-dialog');
     this._dialog.open(this);
   }
@@ -417,6 +528,7 @@ const OPT_SCHEMA = [
     { name: 'alert', selector: { boolean: {} } },
     { name: 'show_status', selector: { boolean: {} } },
     { name: 'confirm_open', selector: { boolean: {} } },
+    { name: 'live', selector: { boolean: {} } },
   ] },
   { type: 'grid', name: '', schema: [
     { name: 'refresh', selector: { number: { min: 2, max: 120, step: 1, mode: 'box', unit_of_measurement: 's' } } },
@@ -433,11 +545,12 @@ const COVER_SCHEMA = [
 ];
 const LABELS = {
   entity: 'Kamera', name: 'Nazwa (tytuł okna)', alert: 'Ramka, gdy brama otwarta', show_status: 'Statusy bram na podglądzie (wszystkie)',
-  confirm_open: 'Pytaj przed otwarciem', refresh: 'Odświeżanie podglądu', aspect_ratio: 'Proporcje obrazu',
+  confirm_open: 'Pytaj przed otwarciem', live: 'Podgląd na żywo', refresh: 'Odświeżanie podglądu', aspect_ratio: 'Proporcje obrazu',
 };
 const COVER_LABELS = { entity: 'Brama / furtka', name: 'Własna nazwa (podgląd i okno)', show_status: 'Pokaż status na podglądzie' };
 const HELPERS = {
   alert: 'Pomarańczowa – część bram otwarta, czerwona – wszystkie otwarte.',
+  live: 'Bez tego podgląd to zdjęcia; na żywo włącza się sam, gdy kamera nie daje zdjęć.',
 };
 
 class KameraCardEditor extends HTMLElement {
@@ -452,7 +565,7 @@ class KameraCardEditor extends HTMLElement {
   }
   _optData() {
     const c = this._config;
-    return { alert: c.alert !== false, show_status: c.show_status !== false, confirm_open: !!c.confirm_open,
+    return { alert: c.alert !== false, show_status: c.show_status !== false, confirm_open: !!c.confirm_open, live: !!c.live,
       refresh: c.refresh || 10, aspect_ratio: c.aspect_ratio || '16/9' };
   }
   _sync() {
@@ -475,6 +588,7 @@ class KameraCardEditor extends HTMLElement {
     const c = { ...cfg };
     ['alert', 'show_status'].forEach((k) => { if (c[k] === true) delete c[k]; });
     if (c.confirm_open === false) delete c.confirm_open;
+    if (c.live === false) delete c.live;
     if (c.refresh === 10) delete c.refresh;
     if (c.aspect_ratio === '16/9') delete c.aspect_ratio;
     if (!c.name) delete c.name;
@@ -582,6 +696,8 @@ function bestCols(n, w, h, ratio) {
 
 class KameraGridDialog extends HTMLElement {
   constructor() { super(); this.attachShadow({ mode: 'open' }); }
+  connectedCallback() { overlays.add(this); liveOwners.add(this); syncAll(); }
+  disconnectedCallback() { overlays.delete(this); liveOwners.delete(this); syncAll(); }
 
   open(card) {
     this.card = card; this.cfg = card._config; this._hass = card._hass;
@@ -618,6 +734,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 .tile img, .tile ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile .nm { position: absolute; left: 6px; bottom: 6px; padding: 3px 8px; border-radius: 7px; background: rgba(0,0,0,.6); font-size: 12px; font-weight: 600; z-index: 2; }
 .tile .off { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5); font-size: 13px; }
+.tile img:not([src]) { visibility: hidden; } .tile ha-camera-stream { z-index: 1; }
 .tile .off[hidden], .tile .nm[hidden] { display: none; }
 .tile::after { content: ''; position: absolute; inset: 0; border-radius: 6px; pointer-events: none; z-index: 3; }
 .tile.part::after { box-shadow: inset 0 0 0 3px #ff9800; } .tile.all::after { box-shadow: inset 0 0 0 3px #f44336; }
@@ -711,7 +828,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this._timer = setInterval(() => this.refresh(), Math.max(1, +this.cfg.refresh || 2) * 1000);
   }
 
-  set hass(h) { this._hass = h; this.borders(); if (this._child && this._child.isConnected) this._child.hass = h; if (this._streams) this._streams.forEach((s) => { s.hass = h; }); }
+  set hass(h) { this._hass = h; this.borders(); if (this._child && this._child.isConnected) this._child.hass = h; this.shadowRoot.querySelectorAll('.tile').forEach((t) => { if (t._live) t._live.el.hass = h; }); }
 
   /* układ liczony raz dla obu orientacji; przełącza go CSS (@media orientation), więc obrót działa od razu,
      bez czekania na zdarzenia resize, które na iOS przychodzą ze starymi wymiarami */
@@ -754,7 +871,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     this.shadowRoot.querySelectorAll('.dots i').forEach((d, i) => d.classList.toggle('on', i === p));
     this.shadowRoot.querySelector('.pg').textContent = this.pages.length > 1 ? `${p + 1} / ${this.pages.length}` : '';
     this.refresh(true);
-    if (this.cfg.live) this.liveFor(p);
+    this._syncLive();
   }
 
   tilesFor(p) { return [...this.shadowRoot.querySelectorAll(`.page[data-p="${p}"] .tile`)]; }
@@ -763,17 +880,17 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     if (document.hidden || this.page < 0) return;
     const ps = near ? [this.page, this.page - 1, this.page + 1] : [this.page];
     ps.forEach((p) => this.tilesFor(p).forEach((t) => {
-      if (t.classList.contains('live-on')) return;
       const cam = this.cams[+t.dataset.i];
       const st = this._hass.states[cam.entity];
       const off = !st || st.state === 'unavailable';
-      t.querySelector('.off').hidden = !off;
-      if (off || !st.attributes.entity_picture) return;
-      const img = t.querySelector('img');
-      const n = new Image();
-      n.onload = () => { img.src = n.src; };
-      n.src = `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, t.clientWidth * (window.devicePixelRatio || 1)))}&t=${Date.now()}`;
+      const msg = t.querySelector('.off');
+      msg.textContent = off ? 'Niedostępna' : 'Ładowanie…';
+      msg.hidden = !off && (!!t.querySelector('img').getAttribute('src') || !!t._playing);
+      if (off || !st.attributes.entity_picture || this._wantLive(cam)) return;
+      loadSnap(t, cam.entity, `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, t.clientWidth * (window.devicePixelRatio || 1)))}&t=${Date.now()}`,
+        (u) => { t.querySelector('img').src = u; msg.hidden = true; }, () => this._syncLive());
     }));
+    this._syncLive();
     this.borders();
   }
 
@@ -788,22 +905,27 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     });
   }
 
-  async liveFor(p) {
-    (this._streams || []).forEach((s) => { const t = s.parentElement; s.remove(); if (t) t.classList.remove('live-on'); });
-    this._streams = [];
-    if (!(await ensureStream()) || this.page !== p || !this.isConnected) return;
-    this.tilesFor(p).forEach((t) => {
-      const cam = this.cams[+t.dataset.i];
-      const st = this._hass.states[cam.entity];
-      if (!st || st.state === 'unavailable') return;
-      const s = document.createElement('ha-camera-stream');
-      s.hass = this._hass; s.stateObj = st; s.muted = true; s.controls = false;
-      t.insertBefore(s, t.querySelector('.nm')); t.classList.add('live-on');
-      this._streams.push(s);
+  _wantLive(cam) { return this.cfg.live === true || cam.live === true || noSnap.has(cam.entity); }
+  _grab(t) { const f = t._live && t._live.frame(); if (f) t.querySelector('img').src = f; }
+  /* strumienie tylko na widocznej stronie i tylko gdy nie jest otwarte okno pojedynczej kamery */
+  async _syncLive() {
+    const want = (t) => {
+      const cam = this.cams[+t.dataset.i]; const st = this._hass.states[cam.entity];
+      return this.isConnected && !document.hidden && !(this._child && this._child.isConnected) &&
+        Math.floor(+t.dataset.i / this.per) === this.page && this._wantLive(cam) && !!st && st.state !== 'unavailable';
+    };
+    const tiles = [...this.shadowRoot.querySelectorAll('.tile')];
+    tiles.forEach((t) => { if (t._live && !want(t)) { this._grab(t); t._live.stop(); t._live = null; t._playing = false; } });
+    if (!tiles.some((t) => !t._live && want(t)) || !(await ensureStream())) return;
+    tiles.forEach((t) => {
+      if (t._live || !want(t)) return;
+      t._live = mountLive(t, t.querySelector('.nm'), this._hass, this.cams[+t.dataset.i].entity,
+        () => { t._playing = true; t.querySelector('.off').hidden = true; });
     });
   }
 
   openCam(cam, tile) {
+    this._grab(tile);
     const fake = { _config: { refresh: 10, alert_ok: 'closed', ...cam }, _hass: this._hass, _src: tile.querySelector('img').src, _dialog: null };
     const d = document.createElement('kamera-card-dialog');
     this._child = d;
@@ -829,7 +951,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     clearTimeout(this._rt1); clearTimeout(this._rt2); cancelAnimationFrame(this._raf);
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     if (!fromPop && history.state && history.state.kameraGrid) history.back();
-    (this._streams || []).forEach((s) => s.remove());
+    this.shadowRoot.querySelectorAll('.tile').forEach((t) => { if (t._live) { t._live.stop(); t._live = null; } });
     document.documentElement.style.overflow = this._ov || '';
     this.remove();
     if (this.card) this.card._dialog = null;

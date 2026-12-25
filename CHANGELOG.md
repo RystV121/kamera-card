@@ -1,5 +1,12 @@
 # Zmiany
 
+### 1.4.0
+- Podgląd na żywo na karcie: `live: true` (także w konfiguratorze). Dla kamer, które nie oddają zdjęć do Home Assistant, np. części modeli Dahua.
+- Bez tej opcji karta i widok całości same przechodzą na obraz na żywo, gdy zdjęć nie da się pobrać.
+- W widoku całości `live: true` można ustawić też dla pojedynczej kamery.
+- Strumienie działają tylko dla kamer widocznych na ekranie i zatrzymują się, gdy otwarte jest okno kamery.
+- Napis „Ładowanie obrazu…” zamiast czarnego pola; wolne kamery nie dostają nakładających się zapytań o zdjęcia.
+
 ### 1.3.3
 - Widok całości: układ siatki dla pionu i poziomu liczony raz przy otwarciu i przełączany przez CSS (`@media (orientation)` + container queries). Obrót działa natychmiast – wcześniej na iPhonie układ „spóźniał się” o jeden obrót (pion wyglądał jak poziom i odwrotnie).
 
