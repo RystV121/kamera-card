@@ -40,7 +40,8 @@ confirm_open: true
 | `alert` | `true` | ramka: pomarańczowa, gdy otwarta jest część bram, czerwona, gdy wszystkie |
 | `show_status` | `true` | statusy bram na podglądzie (wyłącza wszystkie naraz) |
 | `confirm_open` | `false` | pytanie przed otwarciem |
-| `live` | `false` | podgląd na żywo zamiast zdjęć (np. kamery Dahua bez zdjęć). Bez tej opcji włącza się sam, gdy zdjęć nie da się pobrać |
+| `live` | `false` | podgląd na żywo zamiast zdjęć (np. kamery Dahua bez zdjęć). |
+| `snapshot` | – | `stream` = podgląd z pojedynczych klatek strumienia co `refresh` s, dla kamer bez zdjęć. Włącza się też sam, gdy zdjęć nie da się pobrać |
 | `refresh` | `10` | odświeżanie podglądu w sekundach |
 | `aspect_ratio` | `16/9` | proporcje obrazu |
 | `alert_entity` / `alert_ok` | – / `closed` | ramka zależna od dowolnej encji |

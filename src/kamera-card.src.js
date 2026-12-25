@@ -1,5 +1,5 @@
 /* kamera-card – podgląd kamery + okno na żywo (bez browser_mod)
- * Wersja 1.4.0
+ * Wersja 1.5.0
  *
  * type: custom:kamera-card
  * entity: camera.xxx                 (wymagane)
@@ -14,6 +14,7 @@
  * show_status: true                  (statusy bram na podglądzie)
  * confirm_open: false                (pytaj przed otwarciem)
  * live: true                         (podgląd na żywo zamiast zdjęć; bez tego sam włącza się, gdy zdjęcia nie działają)
+ * snapshot: stream                   (podgląd z klatek strumienia co `refresh` s – dla kamer bez zdjęć, np. Dahua)
  * refresh: 10                        (co ile sekund odświeżać podgląd)
  * aspect_ratio: 16/9
  *
@@ -25,7 +26,7 @@
  *
  * Starsze opcje nadal działają: cover: cover.x, alert_entity: cover.x, alert_ok: closed
  */
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 const STATE_PL = {
   closed: 'Zamknięto', open: 'Otwarto', opening: 'Otwieranie', closing: 'Zamykanie',
@@ -77,6 +78,7 @@ function isOpen(hass, entity, ok) {
 function findVideo(root, depth = 0) {
   if (!root || depth > 12) return null;
   if (root.tagName === 'VIDEO') return root;
+  if (root.classList && root.classList.contains('hidden')) return null;   // HA trzyma obok ukryty, zapasowy odtwarzacz
   const kids = [];
   if (root.shadowRoot) kids.push(root.shadowRoot);
   if (root.children) kids.push(...root.children);
@@ -116,40 +118,82 @@ function loadSnap(owner, entity, url, ok, dead) {
   n.src = url;
 }
 
+/* okna muszą być w drzewie <home-assistant>: nowy ha-camera-stream bierze stamtąd połączenie (Lit context),
+   a poza nim (np. w body) strumień nigdy nie startuje */
+function overlayHost() {
+  const ha = document.querySelector('home-assistant');
+  return (ha && ha.shadowRoot) || document.body;
+}
+const mediaOf = (s) => findVideo(s) || (s.shadowRoot && s.shadowRoot.querySelector('img')) || null;
+const mediaReady = (m) => !!m && (m.tagName === 'VIDEO' ? m.readyState >= 2 && m.videoWidth > 0 : m.complete && m.naturalWidth > 1);
+
 /* obraz na żywo wstawiony w kafel/kartę; zwraca obiekt ze stop() i frame() */
 function mountLive(box, before, hass, entity, onPlay) {
   const s = document.createElement('ha-camera-stream');
   s.hass = hass; s.stateObj = hass.states[entity]; s.muted = true; s.controls = false; s.fitMode = 'cover';
   s.style.pointerEvents = 'none';
   box.insertBefore(s, before);
-  let video = null;
+  let media = null, played = false;
   const look = () => {
-    const v = findVideo(s);
-    if (!v || v === video) return;
-    video = v;
-    v.muted = true; v.setAttribute('playsinline', ''); v.playsInline = true;
-    Object.assign(v.style, { width: '100%', height: '100%', maxHeight: 'none', objectFit: 'cover' });
-    let el = v;
-    for (let i = 0; i < 10 && el && el !== s; i++) {
-      el = el.parentElement || (el.getRootNode && el.getRootNode().host);
-      if (el && el !== s && el.style) Object.assign(el.style, { width: '100%', height: '100%', display: 'block' });
+    const m = mediaOf(s);
+    if (m && m !== media) {
+      media = m;
+      if (m.tagName === 'VIDEO') { m.muted = true; m.setAttribute('playsinline', ''); m.playsInline = true; }
+      Object.assign(m.style, { width: '100%', height: '100%', maxHeight: 'none', objectFit: 'cover' });
     }
-    if (v.readyState >= 2) onPlay(); else v.addEventListener('loadeddata', onPlay, { once: true });
+    if (!played && mediaReady(media)) { played = true; onPlay(); }
   };
   const timer = setInterval(look, 300);
   return {
     el: s,
     frame() {   // ostatnia klatka jako zdjęcie – maskuje start strumienia w oknie i po powrocie
-      if (!video || video.readyState < 2 || !video.videoWidth) return '';
+      if (!mediaReady(media)) return '';
+      const w = media.videoWidth || media.naturalWidth, h = media.videoHeight || media.naturalHeight;
       try {
-        const c = document.createElement('canvas'); const k = Math.min(1, 1280 / video.videoWidth);
-        c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
-        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        const c = document.createElement('canvas'); const k = Math.min(1, 1280 / w);
+        c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(media, 0, 0, c.width, c.height);
         return c.toDataURL('image/jpeg', 0.8);
       } catch (e) { return ''; }
     },
     stop() { clearInterval(timer); s.remove(); },
   };
+}
+
+/* podgląd z klatek: co `every` s na chwilę włącza strumień, bierze klatkę i go wyłącza; najwyżej 3 kamery naraz */
+const frames = {};              // ostatnia klatka każdej kamery, wspólna dla kart i siatki
+const noFrames = new Set();     // obraz jest, ale nie da się z niego zrobić zdjęcia – zostaje na żywo
+let slots = 3; const waiting = [];
+const release = () => { slots++; const w = waiting.shift(); if (w) w(); };
+function startFrames(box, before, getHass, entity, every, onFrame, onBroken) {
+  let m = null, stopped = false, held = false, tNext, tMax, tGrab;
+  const drop = () => { clearTimeout(tMax); clearTimeout(tGrab); if (m) { m.stop(); m = null; } if (held) { held = false; release(); } };
+  const end = (played) => {
+    const f = m && m.frame();
+    drop();
+    if (stopped) return;
+    if (f) { frames[entity] = { url: f, t: Date.now() }; onFrame(f); }
+    else if (played) { noFrames.add(entity); onBroken(); return; }
+    tNext = setTimeout(run, every);
+  };
+  const run = () => {
+    if (stopped) return;
+    if (slots <= 0) { waiting.push(run); return; }
+    slots--; held = true;
+    m = mountLive(box, before, getHass(), entity, () => { tGrab = setTimeout(() => end(true), 400); });
+    m.el.style.opacity = '0.01';
+    tMax = setTimeout(() => end(false), 25000);
+  };
+  const last = frames[entity];
+  if (last) onFrame(last.url);
+  tNext = setTimeout(run, last ? Math.max(0, every - (Date.now() - last.t)) : 0);
+  return { stop() { stopped = true; clearTimeout(tNext); const i = waiting.indexOf(run); if (i >= 0) waiting.splice(i, 1); drop(); } };
+}
+/* sposób podglądu: snap = zdjęcia z kamery, frames = klatki ze strumienia, live = ciągły obraz */
+function previewMode(live, snapshot, entity) {
+  if (live === true) return 'live';
+  if (snapshot === 'stream' || noSnap.has(entity)) return noFrames.has(entity) ? 'live' : 'frames';
+  return 'snap';
 }
 
 /* gdy otwarte jest okno albo siatka, podglądy pod spodem zatrzymują strumienie */
@@ -190,6 +234,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 .live { position: absolute; top: 10px; left: 10px; display: flex; align-items: center; gap: 6px; padding: 4px 9px;
   border-radius: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 12px; font-weight: 700; letter-spacing: .06em; pointer-events: none; }
 .live i { width: 8px; height: 8px; border-radius: 50%; background: #f44336; animation: blink 1.4s infinite; }
+.live.wait i { background: #ff9800; }
 @keyframes blink { 50% { opacity: .3 } }
 .ctl { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; align-items: center; }
 .ctl button { width: 40px; height: 40px; border-radius: 12px; background: rgba(0,0,0,.55); color: #fff; }
@@ -221,7 +266,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 </style>
 <div class="box ${this.covers.length ? '' : 'nogate'}">
   <div class="hd"><div class="t"></div><button class="x" title="Zamknij">${svg(ICONS.close)}</button></div>
-  <div class="vid"><div class="live"><i></i>NA ŻYWO</div>
+  <div class="vid"><div class="live wait"><i></i><span>ŁĄCZENIE…</span></div>
     <div class="ctl">
       <button class="mute hide" title="Dźwięk">${svg(ICONS.mute)}</button>
       <input class="volume hide" type="range" min="0" max="1" step="0.05" value="1">
@@ -258,7 +303,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
         };
       });
     });
-    (parent || document.body).appendChild(this);
+    (parent || overlayHost()).appendChild(this);
     this.startVideo();
     this.update();
   }
@@ -281,7 +326,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     box.prepend(img);
     const tick = () => {
       const s2 = this._hass.states[this.cfg.entity];
-      if (!s2 || !s2.attributes.entity_picture || noSnap.has(this.cfg.entity)) return;
+      if (!s2 || !s2.attributes.entity_picture || this.cfg.snapshot === 'stream' || noSnap.has(this.cfg.entity)) return;
       loadSnap(this, this.cfg.entity, `${s2.attributes.entity_picture}&t=${Date.now()}`, (u) => { img.src = u; });
     };
     if (this.card && this.card._src) img.src = this.card._src;
@@ -289,32 +334,40 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     // 2) w tle: strumień na żywo
     const st = this._hass.states[this.cfg.entity];
     const canStream = st && (st.attributes.frontend_stream_type || (st.attributes.supported_features & 2)) && (await ensureStream());
-    if (!this.isConnected || !canStream) return;
+    const only = this.cfg.live === true || this.cfg.snapshot === 'stream' || noSnap.has(this.cfg.entity);   // bez zdjęć: próbuj strumienia mimo wszystko
+    if (!this.isConnected) return;
+    if (!canStream && !(only && (await ensureStream()))) { this.badge('PODGLĄD'); return; }
+    if (!this.isConnected) return;
     const s = document.createElement('ha-camera-stream');
     s.hass = this._hass; s.stateObj = st; s.muted = true; s.controls = false; s.allowExoPlayer = true;
     box.prepend(s); this.stream = s;
-    let n = 0;
+    // HA może podmienić odtwarzacz (WebRTC/HLS) już po starcie – pilnuj cały czas, nie tylko raz
+    const t0 = Date.now(); let cur = null;
     this._find = setInterval(() => {
-      const v = findVideo(s);
-      if (v || ++n > 120) { clearInterval(this._find); if (v) this.attachVideo(v); }
-    }, 150);
+      const m = mediaOf(s);
+      if (m && m !== cur) { cur = m; if (m.tagName === 'VIDEO') this.attachVideo(m); else Object.assign(m.style, { width: '100%', height: '100%', objectFit: 'contain' }); }
+      if (mediaReady(m)) this.shown();
+      else if (!this._shown && Date.now() - t0 > 25000) this.badge('BRAK OBRAZU NA ŻYWO');
+    }, 200);
+  }
+  badge(t, live) { const b = this.shadowRoot.querySelector('.live'); b.classList.toggle('wait', !live); b.querySelector('span').textContent = t; }
+  shown() {
+    if (this._shown || !this.stream) return;
+    this._shown = true;
+    this.badge('NA ŻYWO', true);
+    this.stream.classList.add('on');
+    clearInterval(this._img);
+    const sn = this.shadowRoot.querySelector('.snap'); if (sn) setTimeout(() => sn.remove(), 300);
   }
 
   attachVideo(v) {
     this.video = v;
-    const shown = () => {
-      if (!this.stream) return;
-      this.stream.classList.add('on');
-      clearInterval(this._img);
-      const sn = this.shadowRoot.querySelector('.snap'); if (sn) setTimeout(() => sn.remove(), 300);
-    };
-    if (v.readyState >= 2 && !v.paused) shown(); else { v.addEventListener('playing', shown, { once: true }); v.addEventListener('loadeddata', shown, { once: true }); }
     v.setAttribute('playsinline', ''); v.playsInline = true;
     Object.assign(v.style, { width: '100%', height: '100%', maxHeight: 'none', objectFit: 'contain', background: '#000' });
     let el = v;
     for (let i = 0; i < 10 && el && el !== this.stream; i++) {
       el = el.parentElement || (el.getRootNode && el.getRootNode().host);
-      if (el && el !== this.stream && el.style) Object.assign(el.style, { width: '100%', height: '100%', display: 'block' });
+      if (el && el !== this.stream && el.style && !/-PLAYER$/.test(el.tagName)) Object.assign(el.style, { width: '100%', height: '100%', display: 'block' });
     }
     const r = this.shadowRoot;
     r.querySelector('.mute').classList.remove('hide');
@@ -406,7 +459,7 @@ class KameraCard extends HTMLElement {
   _build() {
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     const c = this._config;
-    if (this._live) { this._live.stop(); this._live = null; }
+    this._stopLive();
     this._snapOk = false; this._src = ''; this._playing = false;
     this.shadowRoot.innerHTML = `
 <style>
@@ -458,7 +511,7 @@ ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; disp
 
   _refresh() {
     const st = this._hass && this._hass.states[this._config.entity];
-    if (!st || st.state === 'unavailable' || !st.attributes.entity_picture || document.hidden || this._wantLive()) return;
+    if (!st || st.state === 'unavailable' || !st.attributes.entity_picture || document.hidden || this._mode() !== 'snap') return;
     this._last = Date.now();
     loadSnap(this, this._config.entity, `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, this.clientWidth * (window.devicePixelRatio || 1)))}&t=${this._last}`,
       (u) => this._show(u), () => this._syncLive());
@@ -472,19 +525,30 @@ ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; disp
   }
 
   /* podgląd na żywo: tylko gdy karta jest na ekranie i nic jej nie zasłania */
-  _wantLive() { return this._config.live === true || noSnap.has(this._config.entity); }
+  _mode() { return previewMode(this._config.live, this._config.snapshot, this._config.entity); }
+  _stopLive() {
+    if (this._live) { this._live.stop(); this._live = null; }
+    if (this._frames) { this._frames.stop(); this._frames = null; }
+    this._playing = false;
+  }
   async _syncLive() {
     if (!this._hass || !this.shadowRoot) return;
     const ent = this._config.entity;
     const want = () => {
       const st = this._hass.states[ent];
-      return this._config.entity === ent && this.isConnected && this._visible && !document.hidden && !overlays.size && this._wantLive() && !!st && st.state !== 'unavailable';
+      return this._config.entity === ent && this.isConnected && this._visible && !document.hidden && !overlays.size && this._mode() !== 'snap' && !!st && st.state !== 'unavailable';
     };
     if (!want()) {
-      if (this._live) { this._show(this._live.frame()); this._live.stop(); this._live = null; this._playing = false; }
+      if (this._live) this._show(this._live.frame());
+      this._stopLive();
       return;
     }
-    if (this._live || !(await ensureStream()) || this._live || !want()) return;
+    if (this._live || this._frames || !(await ensureStream()) || this._live || this._frames || !want()) return;
+    if (this._mode() === 'frames') {
+      this._frames = startFrames(this.shadowRoot.querySelector('.wrap'), this.shadowRoot.querySelector('.chips'), () => this._hass, ent,
+        Math.max(5, +this._config.refresh || 10) * 1000, (u) => this._show(u), () => { this._stopLive(); this._syncLive(); });
+      return;
+    }
     this._live = mountLive(this.shadowRoot.querySelector('.wrap'), this.shadowRoot.querySelector('.chips'), this._hass, ent,
       () => { this._playing = true; this.shadowRoot.querySelector('.off').hidden = true; });
   }
@@ -504,8 +568,8 @@ ha-camera-stream { position: absolute; inset: 0; width: 100%; height: 100%; disp
     clearInterval(this._timer);
     liveOwners.delete(this);
     if (this._io) { this._io.disconnect(); this._io = null; }
-    this._visible = false; this._playing = false;
-    if (this._live) { this._live.stop(); this._live = null; }
+    this._visible = false;
+    this._stopLive();
   }
 
   _open() {
@@ -550,7 +614,7 @@ const LABELS = {
 const COVER_LABELS = { entity: 'Brama / furtka', name: 'Własna nazwa (podgląd i okno)', show_status: 'Pokaż status na podglądzie' };
 const HELPERS = {
   alert: 'Pomarańczowa – część bram otwarta, czerwona – wszystkie otwarte.',
-  live: 'Bez tego podgląd to zdjęcia; na żywo włącza się sam, gdy kamera nie daje zdjęć.',
+  live: 'Bez tego podgląd to zdjęcia; gdy kamera ich nie daje, co kilka sekund brana jest klatka ze strumienia.',
 };
 
 class KameraCardEditor extends HTMLElement {
@@ -818,7 +882,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 
     this._fill = this.cfg.fill !== false;
     this.classList.toggle('fill', this._fill);
-    document.body.appendChild(this);
+    overlayHost().appendChild(this);
     this._ov = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
     if (this.cfg.real_fullscreen !== false) this.toggleReal(true);
     if (this._ro) this._ro.observe(this.shadowRoot.querySelector('.pages'));
@@ -886,7 +950,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
       const msg = t.querySelector('.off');
       msg.textContent = off ? 'Niedostępna' : 'Ładowanie…';
       msg.hidden = !off && (!!t.querySelector('img').getAttribute('src') || !!t._playing);
-      if (off || !st.attributes.entity_picture || this._wantLive(cam)) return;
+      if (off || !st.attributes.entity_picture || this._mode(cam) !== 'snap') return;
       loadSnap(t, cam.entity, `${st.attributes.entity_picture}&width=${Math.round(Math.max(320, t.clientWidth * (window.devicePixelRatio || 1)))}&t=${Date.now()}`,
         (u) => { t.querySelector('img').src = u; msg.hidden = true; }, () => this._syncLive());
     }));
@@ -905,20 +969,31 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     });
   }
 
-  _wantLive(cam) { return this.cfg.live === true || cam.live === true || noSnap.has(cam.entity); }
+  _mode(cam) { return previewMode(this.cfg.live === true || cam.live === true, cam.snapshot || this.cfg.snapshot, cam.entity); }
+  _stopTile(t) {
+    if (t._live) { t._live.stop(); t._live = null; }
+    if (t._frames) { t._frames.stop(); t._frames = null; }
+    t._playing = false;
+  }
   _grab(t) { const f = t._live && t._live.frame(); if (f) t.querySelector('img').src = f; }
   /* strumienie tylko na widocznej stronie i tylko gdy nie jest otwarte okno pojedynczej kamery */
   async _syncLive() {
     const want = (t) => {
       const cam = this.cams[+t.dataset.i]; const st = this._hass.states[cam.entity];
       return this.isConnected && !document.hidden && !(this._child && this._child.isConnected) &&
-        Math.floor(+t.dataset.i / this.per) === this.page && this._wantLive(cam) && !!st && st.state !== 'unavailable';
+        Math.floor(+t.dataset.i / this.per) === this.page && this._mode(cam) !== 'snap' && !!st && st.state !== 'unavailable';
     };
     const tiles = [...this.shadowRoot.querySelectorAll('.tile')];
-    tiles.forEach((t) => { if (t._live && !want(t)) { this._grab(t); t._live.stop(); t._live = null; t._playing = false; } });
-    if (!tiles.some((t) => !t._live && want(t)) || !(await ensureStream())) return;
+    tiles.forEach((t) => { if ((t._live || t._frames) && !want(t)) { this._grab(t); this._stopTile(t); } });
+    if (!tiles.some((t) => !t._live && !t._frames && want(t)) || !(await ensureStream())) return;
     tiles.forEach((t) => {
-      if (t._live || !want(t)) return;
+      if (t._live || t._frames || !want(t)) return;
+      const cam = this.cams[+t.dataset.i];
+      if (this._mode(cam) === 'frames') {
+        t._frames = startFrames(t, t.querySelector('.nm'), () => this._hass, cam.entity, Math.max(10, +this.cfg.refresh || 0) * 1000,
+          (u) => { t.querySelector('img').src = u; t.querySelector('.off').hidden = true; }, () => { this._stopTile(t); this._syncLive(); });
+        return;
+      }
       t._live = mountLive(t, t.querySelector('.nm'), this._hass, this.cams[+t.dataset.i].entity,
         () => { t._playing = true; t.querySelector('.off').hidden = true; });
     });
@@ -926,7 +1001,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
 
   openCam(cam, tile) {
     this._grab(tile);
-    const fake = { _config: { refresh: 10, alert_ok: 'closed', ...cam }, _hass: this._hass, _src: tile.querySelector('img').src, _dialog: null };
+    const fake = { _config: { refresh: 10, alert_ok: 'closed', ...(this.cfg.snapshot ? { snapshot: this.cfg.snapshot } : {}), ...cam }, _hass: this._hass, _src: tile.querySelector('img').src, _dialog: null };
     const d = document.createElement('kamera-card-dialog');
     this._child = d;
     d.open(fake, this.shadowRoot); // w środku siatki – działa też, gdy siatka jest na pełnym ekranie
@@ -951,7 +1026,7 @@ button svg { width: 24px; height: 24px; fill: currentColor; }
     clearTimeout(this._rt1); clearTimeout(this._rt2); cancelAnimationFrame(this._raf);
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     if (!fromPop && history.state && history.state.kameraGrid) history.back();
-    this.shadowRoot.querySelectorAll('.tile').forEach((t) => { if (t._live) { t._live.stop(); t._live = null; } });
+    this.shadowRoot.querySelectorAll('.tile').forEach((t) => { this._stopTile(t); });
     document.documentElement.style.overflow = this._ov || '';
     this.remove();
     if (this.card) this.card._dialog = null;

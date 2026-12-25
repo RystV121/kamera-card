@@ -1,5 +1,11 @@
 # Zmiany
 
+### 1.5.0
+- Naprawione: w oknie kamery i w widoku całości obraz na żywo nie startował w nowszych wersjach Home Assistant (zostawała ostatnia klatka).
+- Podgląd z klatek strumienia: `snapshot: stream`. Co `refresh` sekund karta na chwilę włącza strumień, bierze jedną klatkę i go wyłącza. Dla kamer, które nie dają zdjęć (np. część Dahua). Ciągły obraz na żywo jest dopiero w oknie kamery.
+- Gdy zdjęć nie da się pobrać, ten tryb włącza się sam (w 1.4.0 włączał się ciągły obraz na żywo).
+- Znaczek w oknie pokazuje „NA ŻYWO” dopiero, gdy obraz naprawdę ruszy; wcześniej „ŁĄCZENIE…”.
+
 ### 1.4.0
 - Podgląd na żywo na karcie: `live: true` (także w konfiguratorze). Dla kamer, które nie oddają zdjęć do Home Assistant, np. części modeli Dahua.
 - Bez tej opcji karta i widok całości same przechodzą na obraz na żywo, gdy zdjęć nie da się pobrać.
